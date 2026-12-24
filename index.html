@@ -33,8 +33,102 @@
     };
   </script>
 
-  <link rel="stylesheet" href="./styles.css" />
-  <script src="./app.js" defer></script>
+  <style>
+    /* Base setup preventing accidental horizontal scrolling and giving warm studio background */
+    html, body {
+      overflow-x: hidden;
+      background: linear-gradient(155deg, #fffbf2 0%, #f4f7ff 55%, #f0fdf8 100%);
+      min-height: 100vh;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Smooth tactile spring animation for SVG objects when snapping or lifting (disabled during active drag) */
+    .spring-move {
+      transition: transform 0.36s cubic-bezier(0.34, 1.48, 0.64, 1);
+    }
+
+    /* Disable default touch scrolling strictly inside the interactive SVG stage so iPad dragging feels native */
+    #sceneSvg {
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    /* Subtle pulse for active target hotspot during drag */
+    @keyframes pulseRing {
+      0%, 100% { transform: scale(1); opacity: 0.92; }
+      50% { transform: scale(1.07); opacity: 0.6; }
+    }
+    .hotspot-active {
+      animation: pulseRing 1.05s ease-in-out infinite;
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+
+    /* Gentle hover bob for the hovering counterexample so students clearly see it is not resting on the surface */
+    @keyframes gentleHover {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-6px); }
+    }
+    .hover-bob {
+      animation: gentleHover 2.2s ease-in-out infinite;
+    }
+
+    /* Tactile button press feel */
+    .btn-tactile {
+      transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.15s ease, border-color 0.15s ease;
+    }
+    .btn-tactile:active:not(:disabled) {
+      transform: translateY(2px);
+      box-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
+    }
+
+    /* Subtle bidirectional synchronization glow when another representation triggers an update */
+    @keyframes syncGlow {
+      0% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.35), 0 10px 30px -10px rgba(30, 41, 59, 0.10); }
+      50% { box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.25), 0 10px 30px -10px rgba(30, 41, 59, 0.12); }
+      100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0), 0 10px 30px -10px rgba(30, 41, 59, 0.10); }
+    }
+    .sync-pulse {
+      animation: syncGlow 0.55s ease-out;
+    }
+
+    /* Speaking pulse indicator */
+    @keyframes speakPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+    }
+    .speaking-active {
+      animation: speakPulse 0.7s ease-in-out infinite;
+    }
+
+    /* Hide scrollbar cleanly inside compact horizontal chip bars if needed */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* Modal / toast animations */
+    @keyframes popIn {
+      from { opacity: 0; transform: translateY(8px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .pop-in { animation: popIn 0.24s ease-out forwards; }
+
+    @keyframes toastSlide {
+      0% { opacity: 0; transform: translate(-50%, 14px); }
+      14% { opacity: 1; transform: translate(-50%, 0); }
+      86% { opacity: 1; transform: translate(-50%, 0); }
+      100% { opacity: 0; transform: translate(-50%, -10px); }
+    }
+    .toast-anim { animation: toastSlide 2.6s ease-in-out forwards; }
+
+    /* Respect reduced motion preferences */
+    @media (prefers-reduced-motion: reduce) {
+      .spring-move, .hotspot-active, .hover-bob, .sync-pulse, .speaking-active {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+  </style>
 </head>
 <body class="font-sans text-slate-800 antialiased select-none">
 
@@ -193,7 +287,7 @@
               class="btn-tactile rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100"
               title="顯示或隱藏點擊放置虛線圈"
             >
-              顯示放置點
+              隱藏放置點
             </button>
             <span id="sceneBadge" class="rounded-full bg-sky-50 px-2.5 py-1 text-xs font-bold text-sky-700 ring-1 ring-sky-200/70">
               ✋ 拖曳或點擊位置
@@ -784,5 +878,1967 @@
   <!-- Toast Notification Container -->
   <div id="toastRoot" class="pointer-events-none fixed bottom-5 left-1/2 z-[60]" aria-live="polite"></div>
 
+  <!-- ==================== Self-Contained Application Logic ==================== -->
+  <script>
+    (() => {
+      'use strict';
+
+      /* -------------------------------------------------------------------------- */
+      /* 1. CONSTANTS & CURRICULUM METADATA                                         */
+      /* -------------------------------------------------------------------------- */
+
+      const STORAGE_KEYS = {
+        logs: 'prep_lab_hat_logs_v2',
+        done: 'prep_lab_hat_done_v2'
+      };
+
+      // Color-coded tokens shared consistently across Scene, Diagram, and Sentence Blocks
+      const PREPS = {
+        in: {
+          key: 'in',
+          label: 'in',
+          zh: '在……裡面',
+          feature: '包圍範圍',
+          shortDesc: '物體被參照物的牆面或空間包覆在內部（例如紙箱內、抽屜內）。',
+          color: '#4f46e5',
+          softBg: '#eef2ff',
+          border: '#a5b4fc',
+          btnClass: 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100',
+          activeBtnClass: 'border-indigo-600 bg-indigo-600 text-white shadow-pill',
+          observeTip: '👀 觀察重點：物體下半部被箱緣／抽屜擋住，代表它被「包圍」在內部！'
+        },
+        on: {
+          key: 'on',
+          label: 'on',
+          zh: '在……上面（有接觸）',
+          feature: '表面接觸線',
+          shortDesc: '物體底部緊貼並支撐在參照物的表面上，兩者之間的距離為 0。',
+          color: '#059669',
+          softBg: '#ecfdf5',
+          border: '#6ee7b7',
+          btnClass: 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+          activeBtnClass: 'border-emerald-600 bg-emerald-600 text-white shadow-pill',
+          observeTip: '👀 觀察重點：看到那條綠色亮線了嗎？物體底部必須「接觸表面」才算 on！'
+        },
+        under: {
+          key: 'under',
+          label: 'under',
+          zh: '在……下面',
+          feature: '下方遮蔽',
+          shortDesc: '物體位在參照物的正下方，被上方的物體遮蓋或覆蓋著。',
+          color: '#d97706',
+          softBg: '#fffbeb',
+          border: '#fcd34d',
+          btnClass: 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100',
+          activeBtnClass: 'border-amber-500 bg-amber-500 text-white shadow-pill',
+          observeTip: '👀 觀察重點：物體落在參照物底面的正下方區域，上方形成遮蔽空間！'
+        },
+        next_to: {
+          key: 'next_to',
+          label: 'next to',
+          zh: '在……旁邊',
+          feature: '水平鄰近',
+          shortDesc: '物體緊鄰在參照物的左側或右側，無論左邊或右邊都使用 next to。',
+          color: '#e11d48',
+          softBg: '#fff1f2',
+          border: '#fda4af',
+          btnClass: 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100',
+          activeBtnClass: 'border-rose-600 bg-rose-600 text-white shadow-pill',
+          observeTip: '👀 觀察重點：試試切換「左」和「右」！兩個方向都叫 next to 喔！'
+        },
+        hover: {
+          key: 'hover',
+          label: 'hover (≠ on)',
+          zh: '懸空在上方（未接觸！）',
+          feature: '反例：有空隙',
+          shortDesc: '雖然在物體上方，但中間隔著空氣、沒有接觸表面，因此不能使用 on！',
+          color: '#7c3aed',
+          softBg: '#f5f3ff',
+          border: '#c4b5fd',
+          btnClass: 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100',
+          activeBtnClass: 'border-violet-600 bg-violet-600 text-white shadow-pill',
+          observeTip: '⚠️ 邊界反例！兩者之間出現了「空氣間隙」，沒有接觸表面就不是 on 喔！'
+        }
+      };
+
+      // Unit "Where's My Hat?" features `hat` as primary subject alongside cat, ball, book
+      const SUBJECTS = {
+        hat:  { key: 'hat',  label: 'hat',  zh: '帽子', emoji: '🧢', question: "Where's my hat?" },
+        cat:  { key: 'cat',  label: 'cat',  zh: '貓咪', emoji: '🐱', question: "Where's the cat?" },
+        ball: { key: 'ball', label: 'ball', zh: '球',   emoji: '⚽', question: "Where's the ball?" },
+        book: { key: 'book', label: 'book', zh: '書本', emoji: '📘', question: "Where's the book?" }
+      };
+
+      const REFS = {
+        box:  { key: 'box',  label: 'box',  zh: '紙箱', emoji: '📦', inNote: '紙箱內部' },
+        desk: { key: 'desk', label: 'desk', zh: '書桌', emoji: '🪑', inNote: '抽屜內部' }
+      };
+
+      // Coordinates within SVG viewBox (560 x 350) for each reference object & slot
+      const SLOTS = {
+        box: {
+          in:         { x: 289, y: 196, prep: 'in',      side: 'center', shadowScale: 0,    shadowY: 290, label: 'in' },
+          on:         { x: 289, y: 158, prep: 'on',      side: 'center', shadowScale: 0.9,  shadowY: 185, label: 'on' },
+          under:      { x: 289, y: 261, prep: 'under',   side: 'center', shadowScale: 1.0,  shadowY: 289, label: 'under' },
+          next_left:  { x: 132, y: 261, prep: 'next_to', side: 'left',   shadowScale: 1.0,  shadowY: 289, label: 'next to' },
+          next_right: { x: 438, y: 261, prep: 'next_to', side: 'right',  shadowScale: 1.0,  shadowY: 289, label: 'next to' },
+          hover:      { x: 289, y: 74,  prep: 'hover',   side: 'center', shadowScale: 0.55, shadowY: 185, label: '懸空?' }
+        },
+        desk: {
+          in:         { x: 280, y: 208, prep: 'in',      side: 'center', shadowScale: 0,    shadowY: 290, label: 'in' },
+          on:         { x: 288, y: 142, prep: 'on',      side: 'center', shadowScale: 0.9,  shadowY: 169, label: 'on' },
+          under:      { x: 280, y: 261, prep: 'under',   side: 'center', shadowScale: 1.0,  shadowY: 289, label: 'under' },
+          next_left:  { x: 112, y: 261, prep: 'next_to', side: 'left',   shadowScale: 1.0,  shadowY: 289, label: 'next to' },
+          next_right: { x: 468, y: 261, prep: 'next_to', side: 'right',  shadowScale: 1.0,  shadowY: 289, label: 'next to' },
+          hover:      { x: 288, y: 66,  prep: 'hover',   side: 'center', shadowScale: 0.5,  shadowY: 169, label: '懸空?' }
+        }
+      };
+
+      // Guided Reason Chips used in the Explain card
+      const REASON_OPTIONS = [
+        '物體被牆面或空間包圍在內部',
+        '底部與表面緊貼（距離為 0）',
+        '位在物體底面的正下方遮蔽區',
+        '緊鄰在左邊或右邊都一樣',
+        '中間有空氣縫隙，沒有接觸表面',
+        '主詞與參照物不能隨意對調'
+      ];
+
+      // Structured 6-task Convert & Explain Challenge Deck (aligned with "Where's My Hat?")
+      const CHALLENGES = [
+        {
+          id: 'c1',
+          type: 'sentence_to_scene',
+          badge: '任務 1｜句型 → 圖像',
+          prompt: '讀一讀句子，把「帽子」拖曳或點選放到正確的位置，再選出對應的空間圖解！',
+          speakText: 'The hat is under the desk.',
+          subject: 'hat',
+          ref: 'desk',
+          startSlot: 'next_right',
+          targetPrep: 'under',
+          explainQ: '你怎麼判斷帽子應該放在書桌下方？請說明圖片和「under」的關聯。',
+          expectedNote: '物體落在桌面與桌腳圍成的正下方區域，被桌面覆蓋遮蔽。'
+        },
+        {
+          id: 'c2',
+          type: 'scene_to_sentence',
+          badge: '任務 2｜圖像 → 句型',
+          prompt: '觀察左邊的情境圖，選出正確的介系詞積木與空間關係圖解！',
+          subject: 'cat',
+          ref: 'box',
+          fixedSlot: 'in',
+          targetPrep: 'in',
+          explainQ: '為什麼這個畫面要用「in」而不是「on」？紙箱的哪裡給了你線索？',
+          expectedNote: '貓咪下半身被紙箱前緣擋住，處於紙箱內部的包圍範圍內。'
+        },
+        {
+          id: 'c3',
+          type: 'scene_to_sentence',
+          badge: '任務 3｜左右對稱辨析',
+          prompt: '仔細看書本放在書桌的「左邊」，完成下方英文句子並選出對應圖解！',
+          subject: 'book',
+          ref: 'desk',
+          fixedSlot: 'next_left',
+          targetPrep: 'next_to',
+          explainQ: '書本放在書桌的「左邊」而不是右邊，為什麼仍然使用同一個介系詞？',
+          expectedNote: 'next to 表示水平相鄰，不論左側或右側都適用。'
+        },
+        {
+          id: 'c4',
+          type: 'boundary_check',
+          badge: '任務 4｜懸空反例辨析',
+          prompt: '觀察左圖：球停在紙箱上方但沒有碰到它。這句話正確嗎？',
+          subject: 'ball',
+          ref: 'box',
+          fixedSlot: 'hover',
+          statement: 'The ball is on the box.',
+          options: [
+            { value: 'yes', label: '✅ 正確，球在箱子上方就是 on' },
+            { value: 'no',  label: '❌ 不正確，球沒有接觸到箱子表面' }
+          ],
+          correctValue: 'no',
+          explainQ: '同樣都在箱子上面附近，這個畫面與「on the box」最大的差別是什麼？',
+          expectedNote: 'on 必須滿足底部接觸表面；懸空有縫隙就不是 on。'
+        },
+        {
+          id: 'c5',
+          type: 'swap_check',
+          badge: '任務 5｜主詞與參照物對調',
+          prompt: '原句是「The cat is in the box.」。點擊交換按鈕看看對調後會變成什麼意思！',
+          subject: 'cat',
+          ref: 'box',
+          fixedSlot: 'in',
+          statement: 'The box is in the cat.',
+          options: [
+            { value: 'same', label: '⭕ 意思一樣，誰放前面都可以' },
+            { value: 'diff', label: '🔄 意思完全不同，會變成「紙箱在貓咪裡面」' }
+          ],
+          correctValue: 'diff',
+          explainQ: '為什麼英文句子裡「主詞（前面）」和「參照物（後面）」交換後，畫面會完全改變？',
+          expectedNote: '句型 A is [介系詞] B 中，A 是被定位的主角，B 是用來定位的參照物。'
+        },
+        {
+          id: 'c6',
+          type: 'sentence_to_scene',
+          badge: '任務 6｜句型 → 圖像（邊界對比）',
+          prompt: '最後一題！請把「帽子」從箱子裡拿出來，放到符合句子意思的位置，並選出對應圖解！',
+          speakText: 'The hat is on the box.',
+          subject: 'hat',
+          ref: 'box',
+          startSlot: 'in',
+          targetPrep: 'on',
+          explainQ: '比較「in the box」、「on the box」與「懸空在上方」，帽子位置和紙箱外觀有哪些差別？',
+          expectedNote: 'in 時箱蓋打開、帽子被包在內部；on 時箱蓋關平、帽子底部緊貼箱頂（無空隙）。'
+        }
+      ];
+
+      /* -------------------------------------------------------------------------- */
+      /* 2. APPLICATION STATE                                                       */
+      /* -------------------------------------------------------------------------- */
+
+      const state = {
+        mode: 'explore',              // 'explore' | 'challenge'
+        soundEnabled: true,
+        speechRate: 0.9,              // 0.9 (normal) | 0.7 (slow learner speed)
+        sentenceStyle: 'full',        // 'full' ("The hat is...") | 'short' ("It's...")
+        showExploreHotspots: true,    // Allows toggling dashed guides in Explore mode
+
+        // Explore Mode State (all 3 representations stay 100% synced)
+        subject: 'hat',
+        ref: 'box',
+        slotKey: 'on',                // 'in' | 'on' | 'under' | 'next_left' | 'next_right' | 'hover'
+        activePicker: null,           // null | 'subject' | 'prep' | 'ref'
+
+        // Persistent SVG render cache (so box lifting animates smoothly instead of recreating DOM)
+        lastRefArtworkKey: '',
+
+        // Challenge Mode State (auto-linking turned OFF)
+        challengeIdx: 0,
+        challengeSlot: 'next_right',
+        challengeSelectedPrep: null,
+        challengeSelectedDiagram: null,
+        challengeChoice: null,
+        challengeChecked: false,
+        challengePassed: false,
+        challengeFeedbackMsg: '',
+        swapPreviewOn: false,
+        selectedReasons: new Set(),
+        completedIds: new Set(),
+
+        // Explanation Logs
+        logs: [],
+
+        // Dragging Runtime
+        dragging: false,
+        dragOffset: { x: 0, y: 0 },
+        hoverSlot: null,
+        hasDraggedMoved: false
+      };
+
+      // Restore saved progress & logs safely
+      try {
+        const saved = localStorage.getItem(STORAGE_KEYS.logs);
+        if (saved) state.logs = JSON.parse(saved);
+        const savedDone = localStorage.getItem(STORAGE_KEYS.done);
+        if (savedDone) state.completedIds = new Set(JSON.parse(savedDone));
+      } catch (_) {
+        // Ignore storage errors inside restricted environments
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 3. AUDIO & SPEECH HELPERS (Reusable Synth — Zero Memory Leak!)             */
+      /* -------------------------------------------------------------------------- */
+
+      let sharedToneSynth = null;
+      let fallbackAudioCtx = null;
+
+      function getToneSynth() {
+        if (!window.Tone) return null;
+        if (!sharedToneSynth) {
+          sharedToneSynth = new Tone.PolySynth(Tone.Synth, {
+            oscillator: { type: 'sine' },
+            envelope: { attack: 0.01, decay: 0.14, sustain: 0.04, release: 0.16 }
+          }).toDestination();
+          sharedToneSynth.volume.value = -10;
+        }
+        return sharedToneSynth;
+      }
+
+      function playTone(type) {
+        if (!state.soundEnabled) return;
+        try {
+          const synth = getToneSynth();
+          if (synth && window.Tone) {
+            if (Tone.context.state !== 'running') {
+              Tone.start().catch(() => {});
+            }
+            const now = Tone.now();
+            if (type === 'snap') {
+              synth.triggerAttackRelease('E5', '16n', now);
+            } else if (type === 'click') {
+              synth.triggerAttackRelease('C5', '32n', now);
+            } else if (type === 'success') {
+              synth.triggerAttackRelease('C5', '16n', now);
+              synth.triggerAttackRelease('E5', '16n', now + 0.08);
+              synth.triggerAttackRelease('G5', '8n', now + 0.16);
+            } else if (type === 'error') {
+              synth.triggerAttackRelease('E4', '16n', now);
+              synth.triggerAttackRelease('C4', '8n', now + 0.1);
+            }
+            return;
+          }
+        } catch (_) {
+          // Fall through to native Web Audio
+        }
+
+        try {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return;
+          if (!fallbackAudioCtx) fallbackAudioCtx = new AC();
+          if (fallbackAudioCtx.state === 'suspended') fallbackAudioCtx.resume();
+          const osc = fallbackAudioCtx.createOscillator();
+          const gain = fallbackAudioCtx.createGain();
+          osc.type = type === 'error' ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(
+            type === 'success' ? 659 : type === 'error' ? 280 : type === 'snap' ? 523 : 440,
+            fallbackAudioCtx.currentTime
+          );
+          gain.gain.setValueAtTime(0.08, fallbackAudioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, fallbackAudioCtx.currentTime + 0.18);
+          osc.connect(gain);
+          gain.connect(fallbackAudioCtx.destination);
+          osc.start();
+          osc.stop(fallbackAudioCtx.currentTime + 0.2);
+        } catch (_) {
+          // Silent fallback
+        }
+      }
+
+      function speakText(text, triggerBtn) {
+        if (!('speechSynthesis' in window)) {
+          showToast('此瀏覽器不支援語音朗讀功能');
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.lang = 'en-US';
+          utter.rate = state.speechRate;
+          utter.pitch = 1.04;
+          const voices = window.speechSynthesis.getVoices();
+          const enVoice =
+            voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en-us')) ||
+            voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en'));
+          if (enVoice) utter.voice = enVoice;
+
+          if (triggerBtn) {
+            triggerBtn.classList.add('speaking-active');
+            const clearAnim = () => triggerBtn.classList.remove('speaking-active');
+            utter.onend = clearAnim;
+            utter.onerror = clearAnim;
+          }
+          window.speechSynthesis.speak(utter);
+        } catch (_) {
+          showToast('語音播放失敗，請確認平板靜音開關');
+        }
+      }
+
+      function showToast(msg) {
+        const root = document.getElementById('toastRoot');
+        root.innerHTML = '';
+        const div = document.createElement('div');
+        div.className = 'toast-anim whitespace-nowrap rounded-2xl bg-slate-900/95 px-4 py-2 text-xs font-bold text-white shadow-xl sm:text-sm';
+        div.textContent = msg;
+        root.appendChild(div);
+        setTimeout(() => { if (div.parentNode) div.remove(); }, 2700);
+      }
+
+      // Brief visual pulse on synced cards when Explore Mode updates from another representation
+      function pulseSyncedCards(source) {
+        if (state.mode !== 'explore') return;
+        const map = {
+          scene: ['cardDiagram', 'cardSentence'],
+          diagram: ['cardScene', 'cardSentence'],
+          sentence: ['cardScene', 'cardDiagram']
+        };
+        const targets = map[source] || [];
+        targets.forEach(id => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.classList.remove('sync-pulse');
+          void el.offsetWidth;
+          el.classList.add('sync-pulse');
+        });
+      }
+
+      function persistData() {
+        try {
+          localStorage.setItem(STORAGE_KEYS.logs, JSON.stringify(state.logs));
+          localStorage.setItem(STORAGE_KEYS.done, JSON.stringify([...state.completedIds]));
+        } catch (_) {}
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 4. CUSTOM SVG ARTWORK GENERATORS                                           */
+      /* -------------------------------------------------------------------------- */
+
+      // Generates cute vector subject centered at (0,0), resting base consistently at y = +25
+      function getSubjectSVG(subjectKey) {
+        if (subjectKey === 'hat') {
+          return `
+            <g>
+              <path d="M-24 14 Q2 10 32 18 Q34 23 26 24 L-20 24 Q-27 23 -24 14 Z" fill="#1d4ed8" stroke="#1e293b" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M-24 16 C-25 -14 -12 -24 2 -24 C16 -24 24 -12 23 15 Z" fill="#ef4444" stroke="#1e293b" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M-6 -23 C6 -23 17 -14 17 14 L-6 14 Z" fill="#fef3c7" stroke="#1e293b" stroke-width="1.8" stroke-linejoin="round"/>
+              <polygon points="5,-10 7.2,-5.4 12.2,-4.7 8.6,-1.2 9.5,3.8 5,1.4 0.5,3.8 1.4,-1.2 -2.2,-4.7 2.8,-5.4" fill="#facc15" stroke="#ca8a04" stroke-width="1.3"/>
+              <ellipse cx="0" cy="-25" rx="4.5" ry="2.8" fill="#fbbf24" stroke="#1e293b" stroke-width="1.8"/>
+              <path d="M-23 14 Q0 18 23 14 L23 21 Q0 25 -23 21 Z" fill="#2563eb" stroke="#1e293b" stroke-width="2" stroke-linejoin="round"/>
+              <path d="M-17 4 Q-17 -9 -9 -14" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity="0.45"/>
+            </g>
+          `;
+        }
+        if (subjectKey === 'cat') {
+          return `
+            <g>
+              <path d="M16 18 Q32 14 28 -2 Q25 -8 21 -4" fill="none" stroke="#ea580c" stroke-width="6.5" stroke-linecap="round"/>
+              <ellipse cx="0" cy="8" rx="20" ry="18" fill="#fb923c" stroke="#c2410c" stroke-width="2.2"/>
+              <ellipse cx="0" cy="12" rx="11" ry="10" fill="#ffedd5"/>
+              <ellipse cx="-9" cy="22" rx="6" ry="4" fill="#fff7ed" stroke="#c2410c" stroke-width="1.8"/>
+              <ellipse cx="9" cy="22" rx="6" ry="4" fill="#fff7ed" stroke="#c2410c" stroke-width="1.8"/>
+              <circle cx="0" cy="-12" r="16" fill="#fb923c" stroke="#c2410c" stroke-width="2.2"/>
+              <polygon points="-14,-21 -12,-34 -2,-25" fill="#fb923c" stroke="#c2410c" stroke-width="2.1" stroke-linejoin="round"/>
+              <polygon points="-11,-23 -10,-30 -4,-25" fill="#fed7aa"/>
+              <polygon points="14,-21 12,-34 2,-25" fill="#fb923c" stroke="#c2410c" stroke-width="2.1" stroke-linejoin="round"/>
+              <polygon points="11,-23 10,-30 4,-25" fill="#fed7aa"/>
+              <path d="M-4 -26 L-3 -20 M0 -27 L0 -20 M4 -26 L3 -20" stroke="#c2410c" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="-6" cy="-13" r="2.6" fill="#1e293b"/>
+              <circle cx="-5.2" cy="-13.9" r="0.9" fill="#ffffff"/>
+              <circle cx="6" cy="-13" r="2.6" fill="#1e293b"/>
+              <circle cx="6.8" cy="-13.9" r="0.9" fill="#ffffff"/>
+              <ellipse cx="-10" cy="-8" rx="3.2" ry="1.8" fill="#fb7185" opacity="0.55"/>
+              <ellipse cx="10" cy="-8" rx="3.2" ry="1.8" fill="#fb7185" opacity="0.55"/>
+              <polygon points="-2.5,-9.5 2.5,-9.5 0,-7" fill="#be123c"/>
+              <path d="M0 -7 Q-3 -4 -5.5 -6 M0 -7 Q3 -4 5.5 -6" fill="none" stroke="#7c2d12" stroke-width="1.6" stroke-linecap="round"/>
+              <path d="M-13 -9 L-22 -11 M-13 -6 L-21 -5 M13 -9 L22 -11 M13 -6 L21 -5" stroke="#9a3412" stroke-width="1.3" stroke-linecap="round"/>
+            </g>
+          `;
+        }
+        if (subjectKey === 'ball') {
+          return `
+            <g>
+              <circle cx="0" cy="1" r="24" fill="#fef08a" stroke="#1e293b" stroke-width="2.2"/>
+              <clipPath id="ballClip"><circle cx="0" cy="1" r="23"/></clipPath>
+              <g clip-path="url(#ballClip)">
+                <path d="M-26 -11 Q-8 -23 10 -9 Q24 3 28 23 L-28 23 Z" fill="#3b82f6" opacity="0.9"/>
+                <path d="M-26 -25 L26 -25 Q8 1 -26 15 Z" fill="#ef4444" opacity="0.92"/>
+                <path d="M-6 -25 Q14 1 -4 27 L10 27 Q26 1 10 -25 Z" fill="#facc15"/>
+                <path d="M-26 11 Q0 1 26 13 L26 27 L-26 27 Z" fill="#10b981" opacity="0.88"/>
+              </g>
+              <circle cx="0" cy="1" r="7" fill="#ffffff" stroke="#1e293b" stroke-width="1.8"/>
+              <circle cx="-8" cy="-10" r="5" fill="#ffffff" opacity="0.45"/>
+              <circle cx="0" cy="1" r="24" fill="none" stroke="#1e293b" stroke-width="2.2"/>
+            </g>
+          `;
+        }
+        // book
+        return `
+          <g>
+            <rect x="-24" y="-23" width="48" height="44" rx="5" fill="#1e3a8a" stroke="#1e293b" stroke-width="2.2"/>
+            <rect x="-20" y="-18" width="41" height="36" rx="2.5" fill="#fefce8" stroke="#cbd5e1" stroke-width="1.4"/>
+            <rect x="-23" y="-27" width="46" height="42" rx="4" fill="#2563eb" stroke="#1e293b" stroke-width="2.2"/>
+            <rect x="-23" y="-27" width="9" height="42" rx="3" fill="#1d4ed8"/>
+            <line x1="-14" y1="-27" x2="-14" y2="15" stroke="#1e3a8a" stroke-width="1.8"/>
+            <polygon points="4,-15 6.6,-9.6 12.6,-8.8 8.3,-4.6 9.3,1.3 4,-1.5 -1.3,1.3 -0.3,-4.6 -4.6,-8.8 1.4,-9.6" fill="#fde047" stroke="#ca8a04" stroke-width="1.4"/>
+            <path d="M9 15 L9 26 L13 22 L17 26 L17 15 Z" fill="#f43f5e" stroke="#9f1239" stroke-width="1.3"/>
+            <rect x="-22" y="15" width="44" height="10" rx="2" fill="#f8fafc" stroke="#1e293b" stroke-width="2"/>
+            <line x1="-18" y1="19" x2="18" y2="19" stroke="#cbd5e1" stroke-width="1.4"/>
+            <line x1="-18" y1="22" x2="18" y2="22" stroke="#cbd5e1" stroke-width="1.4"/>
+          </g>
+        `;
+      }
+
+      // Renders reference object (box or desk) split into BACK and FRONT layers with persistent transform wrappers
+      function renderReferenceObject(refKey, slotKey) {
+        const backMove = document.getElementById('refBackMove');
+        const frontMove = document.getElementById('refFrontMove');
+        const refShadow = document.getElementById('refShadow');
+
+        const isOpen = (slotKey === 'in');
+        const isUnder = (slotKey === 'under');
+        const draggingInto = (state.dragging && state.hoverSlot === 'in');
+        const liftY = (refKey === 'box' && isUnder) ? -76 : 0;
+
+        backMove.setAttribute('transform', `translate(0, ${liftY})`);
+        frontMove.setAttribute('transform', `translate(0, ${liftY})`);
+        frontMove.setAttribute('opacity', draggingInto ? '0.42' : '1');
+
+        if (refKey === 'box') {
+          refShadow.setAttribute('cx', '289');
+          refShadow.setAttribute('rx', isUnder ? '78' : '74');
+          refShadow.setAttribute('opacity', isUnder ? '0.16' : '0.24');
+        } else {
+          refShadow.setAttribute('cx', '289');
+          refShadow.setAttribute('rx', '104');
+          refShadow.setAttribute('opacity', '0.20');
+        }
+
+        const artworkKey = `${refKey}_${isOpen ? 'open' : 'closed'}_${isUnder ? 'under' : 'normal'}`;
+        if (state.lastRefArtworkKey === artworkKey) return;
+        state.lastRefArtworkKey = artworkKey;
+
+        if (refKey === 'box') {
+          let backHtml = '';
+          if (isOpen) {
+            backHtml += `
+              <polygon points="220,192 238,174 358,174 340,192" fill="#7c522d" stroke="#5c3a1d" stroke-width="2"/>
+              <polygon points="238,174 228,150 348,150 358,174" fill="#d9ab7e" stroke="#8c5a32" stroke-width="2" stroke-linejoin="round"/>
+              <polygon points="220,192 195,180 212,163 238,174" fill="#e6be94" stroke="#8c5a32" stroke-width="2" stroke-linejoin="round"/>
+              <polygon points="220,192 238,174 358,174 340,192" fill="#6b4423"/>
+              <polygon points="340,192 358,174 358,270 340,288" fill="url(#boxSideGrad)" stroke="#7c4f2b" stroke-width="2" stroke-linejoin="round"/>
+            `;
+          } else {
+            backHtml += `
+              <polygon points="220,192 238,174 358,174 340,192" fill="url(#boxTopGrad)" stroke="#7c4f2b" stroke-width="2" stroke-linejoin="round"/>
+              <polygon points="274,192 292,174 306,174 288,192" fill="#fef3c7" opacity="0.65"/>
+              <polygon points="340,192 358,174 358,270 340,288" fill="url(#boxSideGrad)" stroke="#7c4f2b" stroke-width="2" stroke-linejoin="round"/>
+            `;
+          }
+          if (isUnder) {
+            backHtml += `<polygon points="220,288 340,288 358,270 238,270" fill="#5c3a1d" opacity="0.45"/>`;
+          }
+          backMove.innerHTML = backHtml;
+
+          let frontHtml = `
+            <rect x="220" y="192" width="120" height="96" rx="2" fill="url(#boxFrontGrad)" stroke="#7c4f2b" stroke-width="2.2"/>
+            <rect x="274" y="192" width="14" height="32" fill="#fef3c7" opacity="0.6"/>
+            <rect x="234" y="250" width="32" height="22" rx="3" fill="#fefaf2" opacity="0.82" stroke="#a47148" stroke-width="1.2"/>
+            <line x1="240" y1="258" x2="260" y2="258" stroke="#a47148" stroke-width="1.8" stroke-linecap="round"/>
+            <line x1="240" y1="264" x2="254" y2="264" stroke="#a47148" stroke-width="1.8" stroke-linecap="round"/>
+          `;
+          if (isOpen) {
+            frontHtml += `
+              <polygon points="220,192 340,192 333,216 213,216" fill="#deb384" stroke="#7c4f2b" stroke-width="2" stroke-linejoin="round"/>
+              <polygon points="340,192 358,174 378,184 360,202" fill="#cb9a69" stroke="#7c4f2b" stroke-width="2" stroke-linejoin="round"/>
+            `;
+          }
+          frontMove.innerHTML = frontHtml;
+        } else {
+          // DESK (書桌)
+          let backHtml = `
+            <rect x="206" y="176" width="12" height="106" rx="2" fill="#7f5539" stroke="#583823" stroke-width="1.6"/>
+            <rect x="366" y="176" width="12" height="106" rx="2" fill="#7f5539" stroke="#583823" stroke-width="1.6"/>
+            <rect x="192" y="190" width="184" height="16" fill="#9c6644" stroke="#6f4528" stroke-width="1.6"/>
+            <polygon points="178,178 200,158 400,158 378,178" fill="url(#deskTopGrad)" stroke="#6f4528" stroke-width="2.2" stroke-linejoin="round"/>
+            <rect x="178" y="178" width="200" height="14" rx="2" fill="url(#deskEdgeGrad)" stroke="#6f4528" stroke-width="2"/>
+            <rect x="186" y="192" width="14" height="96" rx="2" fill="#9c6644" stroke="#6f4528" stroke-width="2"/>
+            <rect x="356" y="192" width="14" height="96" rx="2" fill="#9c6644" stroke="#6f4528" stroke-width="2"/>
+          `;
+          if (isOpen) {
+            backHtml += `
+              <polygon points="222,192 338,192 346,214 214,214" fill="#5c3a1d" stroke="#4a2e16" stroke-width="1.8"/>
+              <polygon points="214,214 222,192 222,226 214,244" fill="#7f5539"/>
+              <polygon points="346,214 338,192 338,226 346,244" fill="#7f5539"/>
+            `;
+          } else {
+            backHtml += `
+              <rect x="228" y="194" width="104" height="24" rx="3" fill="#b07d52" stroke="#6f4528" stroke-width="1.8"/>
+              <circle cx="280" cy="206" r="4.2" fill="#fde68a" stroke="#92400e" stroke-width="1.4"/>
+            `;
+          }
+          backMove.innerHTML = backHtml;
+
+          if (isOpen) {
+            frontMove.innerHTML = `
+              <rect x="214" y="216" width="132" height="32" rx="4" fill="#c69161" stroke="#6f4528" stroke-width="2.2"/>
+              <circle cx="280" cy="232" r="5" fill="#fde68a" stroke="#92400e" stroke-width="1.6"/>
+              <text x="280" y="246" text-anchor="middle" font-size="9" font-weight="700" fill="#5c3a1d" opacity="0.78">drawer (抽屜)</text>
+            `;
+          } else {
+            frontMove.innerHTML = '';
+          }
+        }
+      }
+
+      // Renders dashed tappable/droppable hotspots ABOVE refFrontLayer so `in` and `under` are ALWAYS accessible!
+      function renderHotspots() {
+        const layer = document.getElementById('hotspotLayer');
+        if (!shouldShowHotspots()) {
+          layer.innerHTML = '';
+          return;
+        }
+
+        const activeRef = getActiveRef();
+        const slotsObj = SLOTS[activeRef];
+        const activeSlot = getActiveSlot();
+        const hidePrepColor = (state.mode === 'challenge' && !state.challengePassed);
+        const keys = ['in', 'on', 'under', 'next_left', 'next_right', 'hover'];
+
+        layer.innerHTML = keys.map(k => {
+          const isCurrent = (k === activeSlot);
+          if (!state.dragging && isCurrent) return '';
+
+          const s = slotsObj[k];
+          const prep = PREPS[s.prep];
+          const isHovered = (state.dragging && state.hoverSlot === k);
+
+          const stroke = hidePrepColor
+            ? (isHovered ? '#4f46e5' : '#64748b')
+            : (isHovered ? prep.color : '#64748b');
+
+          const fill = hidePrepColor
+            ? (isHovered ? 'rgba(99,102,241,0.18)' : 'rgba(255,255,255,0.58)')
+            : (isHovered ? prep.softBg : 'rgba(255,255,255,0.52)');
+
+          const showLabel = !hidePrepColor;
+          const pointerAttr = state.dragging ? 'pointer-events="none"' : '';
+
+          return `
+            <g class="hotspot-target ${state.dragging ? '' : 'cursor-pointer'}" data-slot="${k}" ${pointerAttr}>
+              <circle
+                cx="${s.x}" cy="${s.y}" r="${isHovered ? 32 : 24}"
+                fill="${fill}"
+                stroke="${stroke}"
+                stroke-width="${isHovered ? 3 : 2}"
+                stroke-dasharray="${isHovered ? 'none' : '5 4'}"
+                class="${isHovered ? 'hotspot-active' : ''}"
+              />
+              ${showLabel ? `
+                <text x="${s.x}" y="${s.y + 4}" text-anchor="middle" font-size="10.5" font-weight="800" fill="${isHovered ? stroke : '#475569'}" font-family="Fredoka, Nunito, Noto Sans TC, sans-serif">
+                  ${s.label}
+                </text>
+              ` : `
+                <circle cx="${s.x}" cy="${s.y}" r="4.5" fill="${stroke}" opacity="0.7" />
+              `}
+            </g>
+          `;
+        }).join('');
+
+        if (!state.dragging) {
+          layer.querySelectorAll('.hotspot-target').forEach(el => {
+            el.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (state.hasDraggedMoved) return;
+              handleSlotSelection(el.getAttribute('data-slot'), 'scene');
+            });
+          });
+        }
+      }
+
+      // Renders crisp geometric spatial rule overlays on the scene
+      function renderAnnotations() {
+        const layer = document.getElementById('annotationLayer');
+        const microTag = document.getElementById('sceneMicroTag');
+
+        if (state.mode === 'challenge' && !state.challengePassed) {
+          layer.innerHTML = '';
+          microTag.innerHTML = '';
+          return;
+        }
+        if (state.mode === 'challenge' && getCurrentChallenge().type === 'swap_check' && state.swapPreviewOn) {
+          layer.innerHTML = '';
+          microTag.innerHTML = '';
+          return;
+        }
+
+        const refKey = getActiveRef();
+        const slotKey = getActiveSlot();
+        const s = SLOTS[refKey][slotKey];
+        const p = PREPS[s.prep];
+
+        let html = '';
+        if (s.prep === 'on') {
+          const lineY = refKey === 'box' ? 183 : 167;
+          html = `
+            <line x1="234" y1="${lineY}" x2="344" y2="${lineY}" stroke="#059669" stroke-width="6" stroke-linecap="round" filter="url(#softGlow)"/>
+            <rect x="352" y="${lineY - 14}" width="88" height="24" rx="12" fill="#059669"/>
+            <text x="396" y="${lineY + 2}" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">接觸表面 = on</text>
+          `;
+        } else if (s.prep === 'in') {
+          if (refKey === 'box') {
+            html = `
+              <rect x="214" y="168" width="132" height="126" rx="10" fill="none" stroke="#4f46e5" stroke-width="3.5" stroke-dasharray="8 5"/>
+              <rect x="356" y="172" width="76" height="24" rx="12" fill="#4f46e5"/>
+              <text x="394" y="188" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">包圍範圍</text>
+            `;
+          } else {
+            html = `
+              <rect x="210" y="188" width="140" height="64" rx="10" fill="none" stroke="#4f46e5" stroke-width="3.5" stroke-dasharray="7 5"/>
+              <rect x="358" y="206" width="84" height="24" rx="12" fill="#4f46e5"/>
+              <text x="400" y="222" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">抽屜內 = in</text>
+            `;
+          }
+        } else if (s.prep === 'under') {
+          const topY = refKey === 'box' ? 214 : 196;
+          html = `
+            <line x1="289" y1="${topY}" x2="289" y2="232" stroke="#d97706" stroke-width="3.5" stroke-linecap="round"/>
+            <polygon points="282,226 296,226 289,236" fill="#d97706"/>
+            <rect x="356" y="232" width="78" height="24" rx="12" fill="#d97706"/>
+            <text x="395" y="248" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">下方遮蔽區</text>
+          `;
+        } else if (s.prep === 'next_to') {
+          const isLeft = s.side === 'left';
+          const x1 = isLeft ? (s.x + 28) : (refKey === 'box' ? 364 : 384);
+          const x2 = isLeft ? (refKey === 'box' ? 214 : 178) : (s.x - 28);
+          const midX = (x1 + x2) / 2;
+          html = `
+            <line x1="${x1}" y1="262" x2="${x2}" y2="262" stroke="#e11d48" stroke-width="4" stroke-linecap="round"/>
+            <polygon points="${x1},262 ${x1 + 8},256 ${x1 + 8},268" fill="#e11d48"/>
+            <polygon points="${x2},262 ${x2 - 8},256 ${x2 - 8},268" fill="#e11d48"/>
+            <rect x="${midX - 42}" y="228" width="84" height="22" rx="11" fill="#e11d48"/>
+            <text x="${midX}" y="243" text-anchor="middle" font-size="10.5" font-weight="800" fill="#ffffff">${isLeft ? '左側' : '右側'}鄰近</text>
+          `;
+        } else if (s.prep === 'hover') {
+          const baseTop = refKey === 'box' ? 182 : 164;
+          const objBottom = s.y + 30;
+          html = `
+            <line x1="${s.x}" y1="${objBottom}" x2="${s.x}" y2="${baseTop - 4}" stroke="#7c3aed" stroke-width="3.5" stroke-dasharray="5 4"/>
+            <polygon points="${s.x - 6},${objBottom + 6} ${s.x + 6},${objBottom + 6} ${s.x},${objBottom - 2}" fill="#7c3aed"/>
+            <polygon points="${s.x - 6},${baseTop - 10} ${s.x + 6},${baseTop - 10} ${s.x},${baseTop - 2}" fill="#7c3aed"/>
+            <rect x="${s.x + 28}" y="${(objBottom + baseTop) / 2 - 12}" width="108" height="24" rx="12" fill="#7c3aed"/>
+            <text x="${s.x + 82}" y="${(objBottom + baseTop) / 2 + 4}" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">未接觸！ ≠ on</text>
+          `;
+        }
+
+        layer.innerHTML = html;
+
+        microTag.innerHTML = `
+          <rect x="194" y="314" width="172" height="24" rx="12" fill="${p.color}" opacity="0.95"/>
+          <text x="280" y="330" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff" font-family="Fredoka, Noto Sans TC, sans-serif">
+            ${p.label}（${p.feature}）
+          </text>
+        `;
+      }
+
+      // Renders the Swap A<->B humorous preview ("The box is in the cat.")
+      function renderSwapPreview() {
+        const layer = document.getElementById('swapExperimentLayer');
+        const showSwap = (state.mode === 'challenge' && getCurrentChallenge().type === 'swap_check' && state.swapPreviewOn);
+
+        const draggable = document.getElementById('draggableSubject');
+        const backLayer = document.getElementById('refBackLayer');
+        const frontLayer = document.getElementById('refFrontLayer');
+        const hotspots = document.getElementById('hotspotLayer');
+
+        if (!showSwap) {
+          layer.classList.add('hidden');
+          draggable.classList.remove('hidden');
+          backLayer.classList.remove('hidden');
+          frontLayer.classList.remove('hidden');
+          hotspots.classList.remove('hidden');
+          return;
+        }
+
+        draggable.classList.add('hidden');
+        backLayer.classList.add('hidden');
+        frontLayer.classList.add('hidden');
+        hotspots.classList.add('hidden');
+        layer.classList.remove('hidden');
+        layer.innerHTML = `
+          <g class="pop-in">
+            <rect x="330" y="42" width="198" height="58" rx="16" fill="#ffffff" stroke="#e11d48" stroke-width="3"/>
+            <polygon points="342,100 326,118 358,100" fill="#ffffff" stroke="#e11d48" stroke-width="3"/>
+            <text x="429" y="67" text-anchor="middle" font-size="13" font-weight="800" fill="#e11d48">喵？！紙箱在我肚子裡？</text>
+            <text x="429" y="86" text-anchor="middle" font-size="11" font-weight="700" fill="#64748b">The box is in the cat.</text>
+
+            <circle cx="265" cy="186" r="88" fill="#fb923c" stroke="#c2410c" stroke-width="4"/>
+            <polygon points="200,126 196,68 242,104" fill="#fb923c" stroke="#c2410c" stroke-width="4" stroke-linejoin="round"/>
+            <polygon points="330,126 334,68 288,104" fill="#fb923c" stroke="#c2410c" stroke-width="4" stroke-linejoin="round"/>
+            <circle cx="235" cy="145" r="11" fill="#ffffff" stroke="#1e293b" stroke-width="2.5"/>
+            <circle cx="235" cy="145" r="4" fill="#1e293b"/>
+            <circle cx="295" cy="145" r="11" fill="#ffffff" stroke="#1e293b" stroke-width="2.5"/>
+            <circle cx="295" cy="145" r="4" fill="#1e293b"/>
+            <ellipse cx="265" cy="166" rx="8" ry="6" fill="#9f1239"/>
+            <ellipse cx="265" cy="216" rx="46" ry="38" fill="#fff7ed" stroke="#4f46e5" stroke-width="3" stroke-dasharray="6 4"/>
+            <rect x="242" y="198" width="46" height="36" rx="3" fill="#d4a373" stroke="#7c4f2b" stroke-width="2.5"/>
+            <line x1="265" y1="198" x2="265" y2="212" stroke="#fef3c7" stroke-width="5"/>
+            <rect x="184" y="302" width="192" height="26" rx="13" fill="#e11d48"/>
+            <text x="280" y="319" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff">主詞與參照物對調 → 意思大變！</text>
+          </g>
+        `;
+      }
+
+      // Renders minimal geometric Spatial Feature Diagram (Representation 2)
+      function getMiniDiagramSVG(prepKey, side = 'right') {
+        const p = PREPS[prepKey];
+        if (prepKey === 'in') {
+          return `
+            <rect x="34" y="24" width="82" height="66" rx="8" fill="${p.softBg}" stroke="${p.color}" stroke-width="3.5" stroke-dasharray="6 4"/>
+            <rect x="44" y="36" width="62" height="44" rx="4" fill="none" stroke="#64748b" stroke-width="3"/>
+            <circle cx="75" cy="58" r="14" fill="#1e293b"/>
+            <text x="75" y="104" text-anchor="middle" font-size="10.5" font-weight="800" fill="${p.color}">包圍內部</text>
+          `;
+        }
+        if (prepKey === 'on') {
+          return `
+            <rect x="42" y="54" width="66" height="34" rx="4" fill="#f1f5f9" stroke="#64748b" stroke-width="3"/>
+            <line x1="32" y1="54" x2="118" y2="54" stroke="${p.color}" stroke-width="5.5" stroke-linecap="round"/>
+            <circle cx="75" cy="39" r="14" fill="#1e293b"/>
+            <text x="75" y="104" text-anchor="middle" font-size="10.5" font-weight="800" fill="${p.color}">距離 = 0（接觸）</text>
+          `;
+        }
+        if (prepKey === 'under') {
+          return `
+            <rect x="40" y="20" width="70" height="30" rx="4" fill="#f1f5f9" stroke="#64748b" stroke-width="3"/>
+            <line x1="75" y1="50" x2="75" y2="63" stroke="${p.color}" stroke-width="3"/>
+            <polygon points="69,58 81,58 75,66" fill="${p.color}"/>
+            <circle cx="75" cy="77" r="13" fill="#1e293b"/>
+            <text x="75" y="105" text-anchor="middle" font-size="10.5" font-weight="800" fill="${p.color}">正下方遮蔽</text>
+          `;
+        }
+        if (prepKey === 'next_to') {
+          const isLeft = side === 'left';
+          const boxX = isLeft ? 68 : 28;
+          const dotX = isLeft ? 34 : 114;
+          const ax1 = isLeft ? 48 : 82;
+          const ax2 = isLeft ? 67 : 100;
+          return `
+            <rect x="${boxX}" y="42" width="54" height="44" rx="4" fill="#f1f5f9" stroke="#64748b" stroke-width="3"/>
+            <circle cx="${dotX}" cy="66" r="13" fill="#1e293b"/>
+            <line x1="${ax1}" y1="66" x2="${ax2}" y2="66" stroke="${p.color}" stroke-width="3.5" stroke-linecap="round"/>
+            <text x="75" y="104" text-anchor="middle" font-size="10.5" font-weight="800" fill="${p.color}">水平鄰近（${isLeft ? '左' : '右'}）</text>
+          `;
+        }
+        // hover counterexample
+        return `
+          <rect x="42" y="60" width="66" height="28" rx="4" fill="#f1f5f9" stroke="#64748b" stroke-width="3"/>
+          <circle cx="75" cy="24" r="12" fill="#1e293b"/>
+          <line x1="75" y1="38" x2="75" y2="58" stroke="${p.color}" stroke-width="3" stroke-dasharray="4 3"/>
+          <text x="108" y="51" font-size="10" font-weight="900" fill="${p.color}">空隙!</text>
+          <text x="75" y="104" text-anchor="middle" font-size="10.5" font-weight="800" fill="${p.color}">未接觸 ≠ on</text>
+        `;
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 5. STATE GETTERS FOR CURRENT MODE                                          */
+      /* -------------------------------------------------------------------------- */
+
+      function getCurrentChallenge() {
+        return CHALLENGES[state.challengeIdx];
+      }
+
+      function getActiveSubject() {
+        return state.mode === 'explore' ? state.subject : getCurrentChallenge().subject;
+      }
+
+      function getActiveRef() {
+        return state.mode === 'explore' ? state.ref : getCurrentChallenge().ref;
+      }
+
+      function getActiveSlot() {
+        if (state.mode === 'explore') return state.slotKey;
+        const c = getCurrentChallenge();
+        return c.type === 'sentence_to_scene' ? state.challengeSlot : c.fixedSlot;
+      }
+
+      function isSceneDraggable() {
+        if (state.mode === 'explore') return true;
+        const c = getCurrentChallenge();
+        return c.type === 'sentence_to_scene' && !state.challengePassed;
+      }
+
+      function shouldShowHotspots() {
+        if (state.mode === 'explore') {
+          return state.dragging || state.showExploreHotspots;
+        }
+        const c = getCurrentChallenge();
+        return c.type === 'sentence_to_scene' && !state.challengePassed;
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 6. POINTER DRAG & DROP ENGINE (iPad Touch + Mouse Pixel-Accurate)          */
+      /* -------------------------------------------------------------------------- */
+
+      function initPointerEngine() {
+        const sceneSvg = document.getElementById('sceneSvg');
+        const draggableEl = document.getElementById('draggableSubject');
+
+        function getSvgPoint(evt) {
+          const pt = sceneSvg.createSVGPoint();
+          pt.x = evt.clientX;
+          pt.y = evt.clientY;
+          const ctm = sceneSvg.getScreenCTM();
+          if (!ctm) return { x: 280, y: 180 };
+          return pt.matrixTransform(ctm.inverse());
+        }
+
+        function findNearestSlot(x, y) {
+          const slots = SLOTS[getActiveRef()];
+          let best = null;
+          let bestDist = Infinity;
+          for (const [k, s] of Object.entries(slots)) {
+            const d = Math.hypot(x - s.x, y - s.y);
+            if (d < bestDist) {
+              bestDist = d;
+              best = k;
+            }
+          }
+          return bestDist <= 118 ? best : getActiveSlot();
+        }
+
+        draggableEl.addEventListener('pointerdown', (e) => {
+          if (!isSceneDraggable()) return;
+          e.preventDefault();
+          state.dragging = true;
+          state.hasDraggedMoved = false;
+          draggableEl.setPointerCapture(e.pointerId);
+          draggableEl.classList.remove('spring-move');
+          draggableEl.classList.add('cursor-grabbing');
+          document.getElementById('dragGuideChip').classList.remove('hidden');
+
+          const pt = getSvgPoint(e);
+          const cur = SLOTS[getActiveRef()][getActiveSlot()];
+          state.dragOffset = { x: pt.x - cur.x, y: pt.y - cur.y };
+          state.hoverSlot = getActiveSlot();
+          playTone('click');
+          renderHotspots();
+        });
+
+        draggableEl.addEventListener('pointermove', (e) => {
+          if (!state.dragging) return;
+          e.preventDefault();
+          state.hasDraggedMoved = true;
+          const pt = getSvgPoint(e);
+          const nx = Math.max(48, Math.min(512, pt.x - state.dragOffset.x));
+          const ny = Math.max(48, Math.min(272, pt.y - state.dragOffset.y));
+          draggableEl.setAttribute('transform', `translate(${nx.toFixed(1)}, ${ny.toFixed(1)})`);
+
+          const nearest = findNearestSlot(nx, ny);
+          if (nearest !== state.hoverSlot) {
+            state.hoverSlot = nearest;
+            renderHotspots();
+            renderReferenceObject(
+              getActiveRef(),
+              state.hoverSlot === 'in' ? 'in' : (state.hoverSlot === 'under' ? 'under' : 'on')
+            );
+          }
+        });
+
+        function endDrag(e) {
+          if (!state.dragging) return;
+          state.dragging = false;
+          try { draggableEl.releasePointerCapture(e.pointerId); } catch (_) {}
+          draggableEl.classList.add('spring-move');
+          draggableEl.classList.remove('cursor-grabbing');
+          document.getElementById('dragGuideChip').classList.add('hidden');
+
+          const chosen = state.hoverSlot || getActiveSlot();
+          state.hoverSlot = null;
+          if (state.hasDraggedMoved) {
+            handleSlotSelection(chosen, 'scene');
+            setTimeout(() => { state.hasDraggedMoved = false; }, 120);
+          } else {
+            renderScene();
+          }
+        }
+
+        draggableEl.addEventListener('pointerup', endDrag);
+        draggableEl.addEventListener('pointercancel', endDrag);
+      }
+
+      function handleSlotSelection(slotKey, source = 'scene') {
+        playTone('snap');
+        if (state.mode === 'explore') {
+          state.slotKey = slotKey;
+          state.activePicker = null;
+          renderAll();
+          pulseSyncedCards(source);
+        } else {
+          const c = getCurrentChallenge();
+          if (c.type === 'sentence_to_scene' && !state.challengePassed) {
+            state.challengeSlot = slotKey;
+            if (state.challengeChecked && !state.challengePassed) {
+              state.challengeChecked = false;
+              state.challengeFeedbackMsg = '';
+            }
+            renderAll();
+          }
+        }
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 7. RENDERING FUNCTIONS                                                     */
+      /* -------------------------------------------------------------------------- */
+
+      function renderScene() {
+        const subjectKey = getActiveSubject();
+        const refKey = getActiveRef();
+        const slotKey = getActiveSlot();
+        const s = SLOTS[refKey][slotKey];
+
+        const draggableEl = document.getElementById('draggableSubject');
+        const artwork = document.getElementById('subjectArtwork');
+        artwork.innerHTML = getSubjectSVG(subjectKey);
+        artwork.classList.toggle('hover-bob', slotKey === 'hover');
+
+        draggableEl.setAttribute('transform', `translate(${s.x}, ${s.y})`);
+        draggableEl.classList.toggle('cursor-grab', isSceneDraggable());
+        draggableEl.classList.toggle('cursor-default', !isSceneDraggable());
+
+        const subShadow = document.getElementById('subjectShadow');
+        subShadow.setAttribute('cx', String(s.x));
+        subShadow.setAttribute('cy', String(s.shadowY));
+        subShadow.setAttribute('rx', String(26 * s.shadowScale));
+        subShadow.setAttribute('opacity', s.shadowScale === 0 ? '0' : (slotKey === 'hover' ? '0.14' : '0.22'));
+
+        renderReferenceObject(refKey, slotKey);
+        renderHotspots();
+        renderAnnotations();
+        renderSwapPreview();
+      }
+
+      function renderExploreRight() {
+        const slotObj = SLOTS[state.ref][state.slotKey];
+        const prep = PREPS[slotObj.prep];
+        const subj = SUBJECTS[state.subject];
+        const ref = REFS[state.ref];
+
+        // --- Representation 2: Spatial Diagram ---
+        document.getElementById('diagramSvg').innerHTML = getMiniDiagramSVG(prep.key, slotObj.side);
+        const badge = document.getElementById('diagramFeatureBadge');
+        badge.textContent = prep.feature;
+        badge.style.backgroundColor = prep.softBg;
+        badge.style.color = prep.color;
+        badge.style.border = `1px solid ${prep.border}`;
+
+        document.getElementById('diagramRuleTitle').innerHTML = `
+          <span style="color:${prep.color}">${prep.label}</span>
+          <span class="ml-1.5 text-sm font-bold text-slate-500">${prep.zh}</span>
+        `;
+        document.getElementById('diagramRuleDesc').textContent = prep.shortDesc;
+
+        const miniGrid = document.getElementById('diagramMiniGrid');
+        miniGrid.innerHTML = ['in', 'on', 'under', 'next_to'].map(k => {
+          const item = PREPS[k];
+          const isActive = (prep.key === k);
+          return `
+            <button
+              type="button"
+              data-mini-prep="${k}"
+              class="btn-tactile flex flex-col items-center rounded-xl border-2 p-1.5 transition-all"
+              style="border-color:${isActive ? item.color : '#e2e8f0'}; background-color:${isActive ? item.softBg : '#ffffff'};"
+            >
+              <svg viewBox="0 0 150 112" class="h-10 w-full">${getMiniDiagramSVG(k, k === 'next_to' ? slotObj.side : 'right')}</svg>
+              <span class="mt-0.5 text-[11px] font-extrabold" style="color:${isActive ? item.color : '#475569'}">${item.label}</span>
+            </button>
+          `;
+        }).join('');
+
+        miniGrid.querySelectorAll('[data-mini-prep]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const pk = btn.getAttribute('data-mini-prep');
+            const targetSlot = pk === 'next_to'
+              ? (slotObj.side === 'left' ? 'next_left' : 'next_right')
+              : pk;
+            handleSlotSelection(targetSlot, 'diagram');
+          });
+        });
+
+        // --- Representation 3: English Sentence Blocks ---
+        document.getElementById('questionText').textContent = subj.question;
+        document.getElementById('blockSubjectText').textContent = subj.label;
+        document.getElementById('shortSubjectHint').textContent = `(${subj.label})`;
+        document.getElementById('blockRefText').textContent = ref.label;
+
+        const isShort = state.sentenceStyle === 'short';
+        document.getElementById('sentencePrefixFull').classList.toggle('hidden', isShort);
+        document.getElementById('sentencePrefixFull').classList.toggle('inline-flex', !isShort);
+        document.getElementById('sentencePrefixShort').classList.toggle('hidden', !isShort);
+        document.getElementById('sentencePrefixShort').classList.toggle('inline-flex', isShort);
+        document.getElementById('btnSentenceStyle').textContent = isShort ? '切換完整句' : "切換 It's";
+
+        document.getElementById('btnSpeechRate').textContent = state.speechRate < 0.8 ? '語速：慢速' : '語速：正常';
+
+        const prepBlock = document.getElementById('blockPrep');
+        const prepText = document.getElementById('blockPrepText');
+        if (prep.key === 'hover') {
+          prepText.textContent = 'above ≠ on';
+          prepBlock.style.borderColor = prep.color;
+          prepBlock.style.backgroundColor = prep.softBg;
+          prepBlock.style.color = prep.color;
+          document.getElementById('sentenceZh').textContent =
+            `⚠️ ${subj.zh}懸空在${ref.zh}上方（中間有空隙），所以不能說「${isShort ? "It's" : `The ${subj.label} is`} on the ${ref.label}.」！`;
+        } else {
+          prepText.textContent = prep.label;
+          prepBlock.style.borderColor = prep.border;
+          prepBlock.style.backgroundColor = prep.softBg;
+          prepBlock.style.color = prep.color;
+          const extraIn = (prep.key === 'in' && ref.key === 'desk') ? '（書桌抽屜裡面）' : '';
+          const dirText = prep.key === 'in'
+            ? '裡面'
+            : prep.key === 'on'
+            ? '上面'
+            : prep.key === 'under'
+            ? '下面'
+            : (slotObj.side === 'left' ? '旁邊（左邊）' : '旁邊（右邊）');
+          document.getElementById('sentenceZh').textContent =
+            `中文意思：${isShort ? `它（${subj.zh}）` : subj.zh}在${ref.zh}的${dirText}${extraIn}。`;
+        }
+
+        document.getElementById('observeTipBox').innerHTML = prep.observeTip;
+        renderBlockPicker();
+
+        // Sync Explore scene buttons
+        document.querySelectorAll('.subject-btn').forEach(btn => {
+          const active = btn.getAttribute('data-subject') === state.subject;
+          btn.className = `subject-btn btn-tactile flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition-all ${
+            active ? 'border-teal-600 bg-teal-600 text-white shadow-pill' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`;
+        });
+        document.querySelectorAll('.ref-btn').forEach(btn => {
+          const active = btn.getAttribute('data-ref') === state.ref;
+          btn.className = `ref-btn btn-tactile flex min-h-[36px] items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition-all ${
+            active ? 'border-amber-500 bg-amber-500 text-white shadow-pill' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`;
+        });
+        document.querySelectorAll('.pos-btn').forEach(btn => {
+          const k = btn.getAttribute('data-pos');
+          const pk = k.startsWith('next_') ? 'next_to' : k;
+          const pInfo = PREPS[pk];
+          const active = (state.slotKey === k);
+          btn.className = `pos-btn btn-tactile min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-extrabold transition-all ${
+            active ? pInfo.activeBtnClass : pInfo.btnClass
+          }`;
+        });
+
+        const toggleGuideBtn = document.getElementById('btnToggleGuides');
+        toggleGuideBtn.textContent = state.showExploreHotspots ? '隱藏放置點' : '顯示放置點';
+      }
+
+      function renderBlockPicker() {
+        const drawer = document.getElementById('blockPickerDrawer');
+        const title = document.getElementById('blockPickerTitle');
+        const opts = document.getElementById('blockPickerOptions');
+
+        if (!state.activePicker) {
+          drawer.classList.add('hidden');
+          return;
+        }
+        drawer.classList.remove('hidden');
+
+        if (state.activePicker === 'subject') {
+          title.textContent = '切換主角（Subject）：';
+          opts.innerHTML = Object.values(SUBJECTS).map(s => `
+            <button type="button" data-pick-val="${s.key}" class="btn-tactile rounded-xl border px-3 py-1.5 text-xs font-bold ${
+              state.subject === s.key ? 'border-teal-600 bg-teal-600 text-white' : 'border-teal-200 bg-teal-50 text-teal-800'
+            }">${s.emoji} ${s.label}（${s.zh}）</button>
+          `).join('');
+        } else if (state.activePicker === 'ref') {
+          title.textContent = '切換參照物（Reference）：';
+          opts.innerHTML = Object.values(REFS).map(r => `
+            <button type="button" data-pick-val="${r.key}" class="btn-tactile rounded-xl border px-3 py-1.5 text-xs font-bold ${
+              state.ref === r.key ? 'border-amber-500 bg-amber-500 text-white' : 'border-amber-200 bg-amber-50 text-amber-800'
+            }">${r.emoji} ${r.label}（${r.zh}）</button>
+          `).join('');
+        } else if (state.activePicker === 'prep') {
+          title.textContent = '切換介系詞（Preposition）：';
+          opts.innerHTML = ['in', 'on', 'under', 'next_to'].map(pk => {
+            const p = PREPS[pk];
+            const curPrep = SLOTS[state.ref][state.slotKey].prep;
+            const isSel = curPrep === pk;
+            return `
+              <button type="button" data-pick-val="${pk}" class="btn-tactile rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold"
+                style="border-color:${p.color}; background-color:${isSel ? p.color : p.softBg}; color:${isSel ? '#ffffff' : p.color};">
+                ${p.label}（${p.feature}）
+              </button>
+            `;
+          }).join('');
+        }
+
+        opts.querySelectorAll('[data-pick-val]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const val = btn.getAttribute('data-pick-val');
+            playTone('snap');
+            if (state.activePicker === 'subject') state.subject = val;
+            else if (state.activePicker === 'ref') state.ref = val;
+            else if (state.activePicker === 'prep') {
+              state.slotKey = val === 'next_to' ? 'next_right' : val;
+            }
+            state.activePicker = null;
+            renderAll();
+            pulseSyncedCards('sentence');
+          });
+        });
+      }
+
+      /* -------------------- CHALLENGE MODE RENDERING -------------------- */
+
+      function renderChallengeProgress() {
+        const doneCount = state.completedIds.size;
+        document.getElementById('challengeScoreLabel').textContent = `任務進度 (${doneCount}/${CHALLENGES.length})：`;
+
+        const allDoneBanner = document.getElementById('allCompleteBanner');
+        const showCelebrate = (state.mode === 'challenge' && doneCount === CHALLENGES.length);
+        allDoneBanner.classList.toggle('hidden', !showCelebrate);
+        allDoneBanner.classList.toggle('flex', showCelebrate);
+
+        const wrap = document.getElementById('challengeDots');
+        wrap.innerHTML = CHALLENGES.map((c, idx) => {
+          const done = state.completedIds.has(c.id);
+          const cur = (idx === state.challengeIdx);
+          return `
+            <button type="button" data-goto="${idx}" title="跳到第 ${idx + 1} 題"
+              class="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-extrabold transition-all ${
+                cur
+                  ? 'bg-amber-500 text-white ring-2 ring-amber-300'
+                  : done
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-white text-slate-500 ring-1 ring-slate-200 hover:bg-slate-50'
+              }">${done && !cur ? '✓' : idx + 1}</button>
+          `;
+        }).join('');
+
+        wrap.querySelectorAll('[data-goto]').forEach(b => {
+          b.addEventListener('click', () => {
+            loadChallenge(parseInt(b.getAttribute('data-goto'), 10));
+          });
+        });
+      }
+
+      function renderChallengeUI() {
+        const c = getCurrentChallenge();
+        renderChallengeProgress();
+
+        document.getElementById('challengeTypeTag').textContent = c.badge;
+        document.getElementById('challengeCounter').textContent = `第 ${state.challengeIdx + 1} / ${CHALLENGES.length} 題`;
+        document.getElementById('challengePromptText').textContent = c.prompt;
+
+        const speakBtn = document.getElementById('btnChallengeSpeak');
+        if (c.speakText) {
+          speakBtn.classList.remove('hidden');
+          speakBtn.classList.add('inline-flex');
+        } else {
+          speakBtn.classList.add('hidden');
+          speakBtn.classList.remove('inline-flex');
+        }
+
+        const extra = document.getElementById('challengePromptExtra');
+        if (c.type === 'sentence_to_scene') {
+          extra.innerHTML = `
+            <div class="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-white px-3 py-2 font-display text-lg font-bold text-slate-900 shadow-sm ring-1 ring-amber-200">
+              <span>The</span>
+              <span class="rounded-lg bg-teal-50 px-2 py-0.5 text-teal-800">${c.subject}</span>
+              <span>is</span>
+              <span class="rounded-lg bg-indigo-50 px-2.5 py-0.5 text-indigo-800">${PREPS[c.targetPrep].label}</span>
+              <span>the</span>
+              <span class="rounded-lg bg-amber-50 px-2 py-0.5 text-amber-800">${c.ref}</span>
+              <span>.</span>
+            </div>
+          `;
+        } else if (c.type === 'boundary_check') {
+          extra.innerHTML = `
+            <div class="inline-flex flex-wrap items-center gap-2 rounded-xl bg-white px-3 py-1.5 font-display text-base font-bold text-slate-800 ring-1 ring-amber-200">
+              <span class="text-xs font-bold text-violet-600">判斷句子：</span>
+              <span>“${c.statement}”</span>
+            </div>
+          `;
+        } else if (c.type === 'swap_check') {
+          extra.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="btnToggleSwap" type="button" class="btn-tactile rounded-xl px-3.5 py-1.5 text-xs font-extrabold shadow-pill transition-colors ${
+                state.swapPreviewOn ? 'bg-rose-600 text-white' : 'bg-indigo-600 text-white'
+              }">
+                ${state.swapPreviewOn ? '↩ 還原成 The cat is in the box.' : '🔄 點我看「交換 cat ↔ box」的預覽動畫！'}
+              </button>
+              <span class="text-xs font-bold text-amber-900">新句子：The box is in the cat.</span>
+            </div>
+          `;
+          document.getElementById('btnToggleSwap').addEventListener('click', () => {
+            state.swapPreviewOn = !state.swapPreviewOn;
+            playTone('snap');
+            renderScene();
+            renderChallengeUI();
+          });
+        } else {
+          extra.innerHTML = '';
+        }
+
+        const badge = document.getElementById('sceneBadge');
+        if (c.type === 'sentence_to_scene') {
+          badge.textContent = state.challengePassed ? '✅ 位置放置正確！' : '✋ 自己拖曳或點擊位置';
+        } else {
+          badge.textContent = '👀 觀察情境圖';
+        }
+
+        const body = document.getElementById('convertBody');
+        if (c.type === 'sentence_to_scene') {
+          document.getElementById('convertStepTitle').textContent = '完成圖像與空間圖解轉換';
+          body.innerHTML = `
+            <div class="rounded-2xl bg-slate-50 p-3 text-xs font-bold text-slate-700 ring-1 ring-slate-200/80">
+              <span class="text-indigo-600">步驟 1：</span> 在左側情境圖中，把 <strong>${SUBJECTS[c.subject].zh}</strong> 拖曳或點選放到符合句子的位置。<br/>
+              <span class="mt-1 inline-block text-indigo-600">步驟 2：</span> 再從下面點選出符合「<strong>${PREPS[c.targetPrep].label}</strong>」的空間關係圖解！
+            </div>
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              ${['in', 'on', 'under', 'next_to'].map(pk => {
+                const isSel = state.challengeSelectedDiagram === pk;
+                return `
+                  <button type="button" data-pick-diag="${pk}" class="btn-tactile flex flex-col items-center rounded-2xl border-2 p-2 transition-all ${
+                    isSel ? 'border-indigo-600 bg-indigo-50 ring-2 ring-indigo-200' : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }">
+                    <svg viewBox="0 0 150 112" class="h-12 w-full">${getMiniDiagramSVG(pk)}</svg>
+                    <span class="mt-1 text-[11px] font-bold text-slate-700">${PREPS[pk].feature}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `;
+          body.querySelectorAll('[data-pick-diag]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              if (state.challengePassed) return;
+              state.challengeSelectedDiagram = btn.getAttribute('data-pick-diag');
+              if (state.challengeChecked) state.challengeChecked = false;
+              playTone('click');
+              renderChallengeUI();
+            });
+          });
+        } else if (c.type === 'scene_to_sentence') {
+          document.getElementById('convertStepTitle').textContent = '自己組出英語句子與圖解';
+          const chosenP = state.challengeSelectedPrep ? PREPS[state.challengeSelectedPrep] : null;
+          body.innerHTML = `
+            <div class="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-3">
+              <div class="flex flex-wrap items-center gap-1.5 font-display text-lg font-bold text-slate-800">
+                <span>The</span>
+                <span class="rounded-xl bg-teal-50 px-2.5 py-0.5 text-teal-800 ring-1 ring-teal-200">${c.subject}</span>
+                <span>is</span>
+                <span class="inline-flex min-w-[78px] items-center justify-center rounded-xl border-2 px-3 py-0.5 ${
+                  chosenP ? '' : 'border-slate-300 bg-white text-slate-400'
+                }" style="${chosenP ? `border-color:${chosenP.color}; background:${chosenP.softBg}; color:${chosenP.color};` : ''}">
+                  ${chosenP ? chosenP.label : '?'}
+                </span>
+                <span>the</span>
+                <span class="rounded-xl bg-amber-50 px-2.5 py-0.5 text-amber-800 ring-1 ring-amber-200">${c.ref}</span>
+                <span>.</span>
+              </div>
+              <div class="mt-3 flex flex-wrap gap-1.5">
+                ${['in', 'on', 'under', 'next_to'].map(pk => {
+                  const p = PREPS[pk];
+                  const sel = state.challengeSelectedPrep === pk;
+                  return `
+                    <button type="button" data-pick-word="${pk}" class="btn-tactile min-h-[38px] rounded-xl border-2 px-3.5 py-1.5 text-sm font-extrabold"
+                      style="border-color:${p.color}; background:${sel ? p.color : '#ffffff'}; color:${sel ? '#ffffff' : p.color};">
+                      ${p.label}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+            <div>
+              <p class="mb-1.5 text-xs font-bold text-slate-500">同步選出對應的空間關係圖解：</p>
+              <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                ${['in', 'on', 'under', 'next_to'].map(pk => {
+                  const isSel = state.challengeSelectedDiagram === pk;
+                  return `
+                    <button type="button" data-pick-diag="${pk}" class="btn-tactile flex flex-col items-center rounded-2xl border-2 p-2 transition-all ${
+                      isSel ? 'border-indigo-600 bg-indigo-50 ring-2 ring-indigo-200' : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }">
+                      <svg viewBox="0 0 150 112" class="h-11 w-full">${getMiniDiagramSVG(pk, pk === 'next_to' ? 'left' : 'right')}</svg>
+                      <span class="mt-1 text-[11px] font-bold text-slate-600">${PREPS[pk].feature}</span>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `;
+          body.querySelectorAll('[data-pick-word]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              if (state.challengePassed) return;
+              state.challengeSelectedPrep = btn.getAttribute('data-pick-word');
+              if (state.challengeChecked) state.challengeChecked = false;
+              playTone('click');
+              renderChallengeUI();
+            });
+          });
+          body.querySelectorAll('[data-pick-diag]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              if (state.challengePassed) return;
+              state.challengeSelectedDiagram = btn.getAttribute('data-pick-diag');
+              if (state.challengeChecked) state.challengeChecked = false;
+              playTone('click');
+              renderChallengeUI();
+            });
+          });
+        } else {
+          document.getElementById('convertStepTitle').textContent = '選出你的語意判斷';
+          body.innerHTML = `
+            <div class="space-y-2">
+              ${c.options.map(opt => {
+                const isSel = state.challengeChoice === opt.value;
+                return `
+                  <button type="button" data-pick-opt="${opt.value}" class="btn-tactile flex w-full items-center gap-2 rounded-2xl border-2 px-4 py-3 text-left text-sm font-bold transition-all ${
+                    isSel ? 'border-indigo-600 bg-indigo-50 text-indigo-900 ring-2 ring-indigo-200' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }">
+                    <span>${opt.label}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `;
+          body.querySelectorAll('[data-pick-opt]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              if (state.challengePassed) return;
+              state.challengeChoice = btn.getAttribute('data-pick-opt');
+              if (state.challengeChecked) state.challengeChecked = false;
+              playTone('click');
+              renderChallengeUI();
+            });
+          });
+        }
+
+        const fb = document.getElementById('convertFeedback');
+        if (!state.challengeChecked) {
+          fb.classList.add('hidden');
+        } else {
+          fb.classList.remove('hidden');
+          if (state.challengePassed) {
+            fb.className = 'mt-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-3 text-xs font-bold leading-relaxed text-emerald-900 sm:text-sm';
+            fb.innerHTML = `🎉 轉換正確！<span class="font-medium">觀察重點：${c.expectedNote}</span><br/><span class="text-xs text-emerald-700">接著請在下方「解釋」卡點選理由或寫下你的說明！</span>`;
+          } else {
+            fb.className = 'mt-3 rounded-2xl border border-rose-300 bg-rose-50 p-3 text-xs font-bold leading-relaxed text-rose-900 sm:text-sm';
+            fb.innerHTML = `💡 ${state.challengeFeedbackMsg}`;
+          }
+        }
+
+        document.getElementById('explainQuestion').textContent = c.explainQ;
+        const hasSavedLog = state.logs.some(item => item.challengeId === c.id);
+        document.getElementById('explainSavedTag').classList.toggle('hidden', !hasSavedLog);
+
+        const chipsBox = document.getElementById('reasonChips');
+        chipsBox.innerHTML = REASON_OPTIONS.map(r => {
+          const active = state.selectedReasons.has(r);
+          return `
+            <button type="button" data-reason="${r}" class="btn-tactile rounded-xl border px-2.5 py-1.5 text-xs font-bold transition-all ${
+              active ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm' : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+            }">${active ? '✓ ' : ''}${r}</button>
+          `;
+        }).join('');
+        chipsBox.querySelectorAll('[data-reason]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const val = btn.getAttribute('data-reason');
+            if (state.selectedReasons.has(val)) state.selectedReasons.delete(val);
+            else state.selectedReasons.add(val);
+            playTone('click');
+            renderChallengeUI();
+          });
+        });
+
+        const prevBtn = document.getElementById('btnPrevTask');
+        prevBtn.disabled = (state.challengeIdx === 0);
+        prevBtn.classList.toggle('opacity-40', state.challengeIdx === 0);
+        document.getElementById('btnNextTask').textContent =
+          state.challengeIdx === CHALLENGES.length - 1 ? '回到第 1 題' : '下一題 →';
+      }
+
+      function loadChallenge(idx, clearSavedDraft = false) {
+        state.challengeIdx = idx;
+        const c = getCurrentChallenge();
+        state.challengeSlot = c.startSlot || c.fixedSlot || 'next_right';
+        state.challengeSelectedPrep = null;
+        state.challengeSelectedDiagram = null;
+        state.challengeChoice = null;
+        state.challengeChecked = false;
+        state.challengePassed = false;
+        state.challengeFeedbackMsg = '';
+        state.swapPreviewOn = false;
+
+        const existingLog = clearSavedDraft ? null : state.logs.find(item => item.challengeId === c.id);
+        if (existingLog) {
+          state.selectedReasons = new Set(existingLog.reasons || []);
+          document.getElementById('explainInput').value = existingLog.text || '';
+        } else {
+          state.selectedReasons = new Set();
+          document.getElementById('explainInput').value = '';
+        }
+
+        renderAll();
+      }
+
+      // Diagnostic misconception-aware checking
+      function checkCurrentChallenge() {
+        const c = getCurrentChallenge();
+        let ok = false;
+        let hint = '還差一點點！再仔細觀察物體與參照物的空間關係，直接調整後再檢查一次！';
+
+        if (c.type === 'sentence_to_scene') {
+          if (!state.challengeSelectedDiagram) {
+            showToast('請先點選一張對應的「空間關係圖解」！');
+            return;
+          }
+          const placedPrep = SLOTS[c.ref][state.challengeSlot].prep;
+          const sceneOk = (placedPrep === c.targetPrep);
+          const diagOk = (state.challengeSelectedDiagram === c.targetPrep);
+          ok = sceneOk && diagOk;
+
+          if (!ok) {
+            if (!sceneOk && placedPrep === 'hover' && c.targetPrep === 'on') {
+              hint = '小心陷阱！物體現在「懸空」在上方，中間還有空氣空隙喔！往下移讓它緊貼表面才算 on！';
+            } else if (!sceneOk && placedPrep === 'in' && c.targetPrep === 'on') {
+              hint = '物體目前在箱子「裡面（in）」，試著把它移到箱子頂部表面（on）吧！';
+            } else if (sceneOk && !diagOk) {
+              hint = '左側情境圖放對了！不過右邊的「空間關係圖解」還不對，再對照一下空間特徵喔！';
+            } else if (!sceneOk && diagOk) {
+              hint = '「空間關係圖解」選對了！但左側情境圖中的位置還不符，再把主角移到正確區域吧！';
+            } else {
+              hint = '左側位置與右側空間圖解都需要再調整喔！先看清楚句子的介系詞，再想想它的空間特徵。';
+            }
+          }
+        } else if (c.type === 'scene_to_sentence') {
+          if (!state.challengeSelectedPrep || !state.challengeSelectedDiagram) {
+            showToast('請同時選出「介系詞積木」與「空間關係圖解」喔！');
+            return;
+          }
+          const prepOk = (state.challengeSelectedPrep === c.targetPrep);
+          const diagOk = (state.challengeSelectedDiagram === c.targetPrep);
+          ok = prepOk && diagOk;
+
+          if (!ok) {
+            if (prepOk && !diagOk) {
+              hint = '英文介系詞積木答對了！但下方的「空間關係圖解」與句子不相符，再選一次！';
+            } else if (!prepOk && diagOk) {
+              hint = '「空間關係圖解」選對了！再回頭把英文介系詞積木換成對應的單字吧！';
+            } else if (c.fixedSlot === 'next_left') {
+              hint = '觀察書本在書桌的左邊：不論在左側或右側，水平相鄰都要用哪一個介系詞呢？';
+            } else if (c.fixedSlot === 'in') {
+              hint = '看看貓咪下半身被紙箱前緣擋住了，它被「包圍」在裡面，應該選哪一個呢？';
+            }
+          }
+        } else {
+          if (!state.challengeChoice) {
+            showToast('請先點選一個判斷選項！');
+            return;
+          }
+          ok = (state.challengeChoice === c.correctValue);
+          if (!ok) {
+            if (c.type === 'boundary_check') {
+              hint = '再仔細看球與箱子之間！兩者之間有沒有接觸到呢？沒有接觸表面就不能用 on 喔！';
+            } else if (c.type === 'swap_check') {
+              hint = '點一下上方的「交換 cat ↔ box 預覽動畫」看看！把主角與參照物互換後，意思真的相同嗎？';
+            }
+          }
+        }
+
+        state.challengeChecked = true;
+        state.challengePassed = ok;
+        state.challengeFeedbackMsg = hint;
+
+        if (ok) {
+          state.completedIds.add(c.id);
+          persistData();
+          playTone('success');
+          if (state.completedIds.size === CHALLENGES.length) {
+            showToast('🏆 太棒了！全部 6 道表徵轉換挑戰皆已完成！');
+          }
+        } else {
+          playTone('error');
+        }
+        renderAll();
+      }
+
+      function renderLogBadge() {
+        document.getElementById('logCountBadge').textContent = String(state.logs.length);
+      }
+
+      function buildLogPlainText() {
+        const completedStr = `${state.completedIds.size} / ${CHALLENGES.length} 題通過`;
+        const body = state.logs.map((l, i) =>
+          `${i + 1}. [${l.badge}] (${l.time})\n   提問：${l.question}\n   空間理由：${l.reasons.join('、') || '無'}\n   個人說明：${l.text || '（口說／未填寫）'}`
+        ).join('\n\n');
+        return `【國小四年級英語｜Where's My Hat? 空間方位介系詞連動實驗室】\n挑戰完成進度：${completedStr}\n\n${body}`;
+      }
+
+      function renderLogsModal() {
+        const box = document.getElementById('logsList');
+        document.getElementById('clearConfirmWrap').classList.add('hidden');
+        document.getElementById('clearConfirmWrap').classList.remove('inline-flex');
+        document.getElementById('btnClearLogs').classList.remove('hidden');
+
+        if (state.logs.length === 0) {
+          box.innerHTML = `
+            <div class="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-sm font-bold text-slate-400">
+              尚未儲存任何解釋紀錄。<br/>
+              <span class="mt-1 inline-block text-xs font-medium">到「② 轉換・解釋」模式完成題目後按「儲存我的解釋」即可累積在這裡！</span>
+            </div>
+          `;
+          return;
+        }
+        box.innerHTML = state.logs.map((entry, idx) => `
+          <div class="rounded-2xl border border-slate-200 bg-slate-50/75 p-3.5">
+            <div class="mb-1 flex flex-wrap items-center justify-between gap-1">
+              <span class="text-xs font-extrabold text-indigo-700">#${idx + 1}｜${escapeHtml(entry.badge)}</span>
+              <span class="text-[11px] font-medium text-slate-400">${escapeHtml(entry.time)}</span>
+            </div>
+            <p class="text-xs font-bold text-slate-800">${escapeHtml(entry.question)}</p>
+            ${entry.reasons.length ? `
+              <div class="mt-1.5 flex flex-wrap gap-1">
+                ${entry.reasons.map(r => `<span class="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">${escapeHtml(r)}</span>`).join('')}
+              </div>
+            ` : ''}
+            ${entry.text ? `<p class="mt-1.5 rounded-xl bg-white p-2 text-xs text-slate-700 ring-1 ring-slate-200/80">${escapeHtml(entry.text)}</p>` : ''}
+          </div>
+        `).join('');
+      }
+
+      function escapeHtml(str) {
+        return String(str).replace(/[&<>"']/g, ch => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 8. MASTER RENDER SWITCH                                                    */
+      /* -------------------------------------------------------------------------- */
+
+      function renderAll() {
+        const isExplore = (state.mode === 'explore');
+
+        const tabE = document.getElementById('tabExplore');
+        const tabC = document.getElementById('tabChallenge');
+        tabE.className = `flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all sm:px-4 sm:text-sm ${
+          isExplore ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+        }`;
+        tabC.className = `flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition-all sm:px-4 sm:text-sm ${
+          !isExplore ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+        }`;
+        tabE.setAttribute('aria-selected', String(isExplore));
+        tabC.setAttribute('aria-selected', String(!isExplore));
+
+        const banner = document.getElementById('statusBanner');
+        const dot = document.getElementById('statusDot');
+        const text = document.getElementById('statusText');
+        const progWrap = document.getElementById('challengeProgressWrap');
+
+        if (isExplore) {
+          banner.className = 'mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200/80 bg-emerald-50/90 px-4 py-2 text-xs font-bold text-emerald-900 sm:text-sm';
+          dot.className = 'inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500';
+          text.textContent = '即時連動已開啟：拖曳物體、點選關係圖或切換句型積木，三種表徵會同步更新！';
+          progWrap.classList.add('hidden');
+          progWrap.classList.remove('flex');
+          document.getElementById('allCompleteBanner').classList.add('hidden');
+          document.getElementById('allCompleteBanner').classList.remove('flex');
+        } else {
+          banner.className = 'mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-2 text-xs font-bold text-amber-900 sm:text-sm';
+          dot.className = 'inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500';
+          text.textContent = '自動連動已關閉：請自行完成表徵轉換，並說明不同表徵之間的關聯與意義！';
+          progWrap.classList.remove('hidden');
+          progWrap.classList.add('flex');
+        }
+
+        document.getElementById('exploreRightPanel').classList.toggle('hidden', !isExplore);
+        document.getElementById('exploreRightPanel').classList.toggle('flex', isExplore);
+        document.getElementById('challengeRightPanel').classList.toggle('hidden', isExplore);
+        document.getElementById('challengeRightPanel').classList.toggle('flex', !isExplore);
+
+        document.getElementById('exploreSceneControls').classList.toggle('hidden', !isExplore);
+        document.getElementById('exploreQuickRow').classList.toggle('hidden', !isExplore);
+        document.getElementById('observeTipBox').classList.toggle('hidden', !isExplore);
+        document.getElementById('btnToggleGuides').classList.toggle('hidden', !isExplore);
+        document.getElementById('challengePromptBar').classList.toggle('hidden', isExplore);
+
+        if (isExplore) {
+          document.getElementById('sceneBadge').textContent = '✋ 拖曳或點擊位置';
+          renderExploreRight();
+        } else {
+          renderChallengeUI();
+        }
+
+        renderScene();
+        renderLogBadge();
+      }
+
+      /* -------------------------------------------------------------------------- */
+      /* 9. EVENT WIRING & INITIALIZATION                                           */
+      /* -------------------------------------------------------------------------- */
+
+      function openLogsModal() {
+        renderLogsModal();
+        const logsModal = document.getElementById('logsModal');
+        logsModal.classList.remove('hidden');
+        logsModal.classList.add('flex');
+      }
+
+      function closeAllModals() {
+        ['guideModal', 'logsModal'].forEach(id => {
+          const m = document.getElementById(id);
+          m.classList.add('hidden');
+          m.classList.remove('flex');
+        });
+      }
+
+      function wireEvents() {
+        initPointerEngine();
+
+        document.getElementById('tabExplore').addEventListener('click', () => {
+          state.mode = 'explore';
+          state.swapPreviewOn = false;
+          playTone('click');
+          renderAll();
+        });
+        document.getElementById('tabChallenge').addEventListener('click', () => {
+          state.mode = 'challenge';
+          state.activePicker = null;
+          playTone('click');
+          loadChallenge(state.challengeIdx);
+        });
+        document.getElementById('btnJumpChallenge').addEventListener('click', () => {
+          state.mode = 'challenge';
+          state.activePicker = null;
+          playTone('snap');
+          loadChallenge(state.challengeIdx);
+        });
+
+        document.getElementById('btnToggleGuides').addEventListener('click', () => {
+          state.showExploreHotspots = !state.showExploreHotspots;
+          playTone('click');
+          renderExploreRight();
+          renderHotspots();
+        });
+
+        document.querySelectorAll('.subject-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.subject = btn.getAttribute('data-subject');
+            state.activePicker = null;
+            playTone('click');
+            renderAll();
+            pulseSyncedCards('scene');
+          });
+        });
+        document.querySelectorAll('.ref-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.ref = btn.getAttribute('data-ref');
+            state.activePicker = null;
+            playTone('click');
+            renderAll();
+            pulseSyncedCards('scene');
+          });
+        });
+        document.querySelectorAll('.pos-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            handleSlotSelection(btn.getAttribute('data-pos'), 'scene');
+          });
+        });
+
+        const toggleSubjectPicker = () => {
+          state.activePicker = state.activePicker === 'subject' ? null : 'subject';
+          playTone('click');
+          renderBlockPicker();
+        };
+        document.getElementById('blockSubject').addEventListener('click', toggleSubjectPicker);
+        document.getElementById('blockSubjectShort').addEventListener('click', toggleSubjectPicker);
+        document.getElementById('blockPrep').addEventListener('click', () => {
+          state.activePicker = state.activePicker === 'prep' ? null : 'prep';
+          playTone('click');
+          renderBlockPicker();
+        });
+        document.getElementById('blockRef').addEventListener('click', () => {
+          state.activePicker = state.activePicker === 'ref' ? null : 'ref';
+          playTone('click');
+          renderBlockPicker();
+        });
+        document.getElementById('btnClosePicker').addEventListener('click', () => {
+          state.activePicker = null;
+          renderBlockPicker();
+        });
+
+        document.getElementById('btnSentenceStyle').addEventListener('click', () => {
+          state.sentenceStyle = state.sentenceStyle === 'full' ? 'short' : 'full';
+          playTone('click');
+          renderExploreRight();
+        });
+
+        document.getElementById('btnSpeechRate').addEventListener('click', () => {
+          state.speechRate = state.speechRate < 0.8 ? 0.9 : 0.7;
+          playTone('click');
+          renderExploreRight();
+          showToast(state.speechRate < 0.8 ? '已切換為慢速朗讀（0.7x）' : '已切換為正常語速（0.9x）');
+        });
+
+        const btnSpeak = document.getElementById('btnSpeak');
+        btnSpeak.addEventListener('click', () => {
+          const sObj = SLOTS[state.ref][state.slotKey];
+          const prefix = state.sentenceStyle === 'short' ? "It's" : `The ${state.subject} is`;
+          if (sObj.prep === 'hover') {
+            speakText(`${prefix} not on the ${state.ref}.`, btnSpeak);
+          } else {
+            speakText(`${prefix} ${PREPS[sObj.prep].label} the ${state.ref}.`, btnSpeak);
+          }
+        });
+        const btnSpeakQ = document.getElementById('btnSpeakQ');
+        btnSpeakQ.addEventListener('click', () => {
+          speakText(SUBJECTS[state.subject].question, btnSpeakQ);
+        });
+        const btnChallengeSpeak = document.getElementById('btnChallengeSpeak');
+        btnChallengeSpeak.addEventListener('click', () => {
+          const c = getCurrentChallenge();
+          if (c.speakText) speakText(c.speakText, btnChallengeSpeak);
+        });
+
+        document.getElementById('btnCheckAnswer').addEventListener('click', checkCurrentChallenge);
+        document.getElementById('btnResetTask').addEventListener('click', () => {
+          loadChallenge(state.challengeIdx);
+          showToast('已重設本題作答狀態！');
+        });
+        document.getElementById('btnPrevTask').addEventListener('click', () => {
+          if (state.challengeIdx > 0) loadChallenge(state.challengeIdx - 1);
+        });
+        document.getElementById('btnNextTask').addEventListener('click', () => {
+          const next = (state.challengeIdx + 1) % CHALLENGES.length;
+          loadChallenge(next);
+        });
+
+        document.querySelectorAll('.starter-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const ta = document.getElementById('explainInput');
+            const phrase = btn.getAttribute('data-starter');
+            ta.value = ta.value ? `${ta.value} ${phrase}` : phrase;
+            ta.focus();
+          });
+        });
+
+        document.getElementById('btnSaveExplain').addEventListener('click', () => {
+          const text = document.getElementById('explainInput').value.trim();
+          const reasons = [...state.selectedReasons];
+          if (!text && reasons.length === 0) {
+            showToast('請先點選一個關鍵理由或寫下你的說明！');
+            return;
+          }
+          const c = getCurrentChallenge();
+          const now = new Date();
+          const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+          const existingIdx = state.logs.findIndex(item => item.challengeId === c.id);
+          const entry = {
+            challengeId: c.id,
+            badge: c.badge,
+            question: c.explainQ,
+            reasons,
+            text,
+            time: timeStr
+          };
+          if (existingIdx >= 0) state.logs[existingIdx] = entry;
+          else state.logs.push(entry);
+
+          persistData();
+          renderLogBadge();
+          renderChallengeUI();
+          playTone('success');
+          showToast('已儲存你的解釋紀錄！');
+        });
+
+        document.getElementById('btnSound').addEventListener('click', (e) => {
+          state.soundEnabled = !state.soundEnabled;
+          e.currentTarget.setAttribute('aria-pressed', String(state.soundEnabled));
+          document.getElementById('iconSoundOn').classList.toggle('hidden', !state.soundEnabled);
+          document.getElementById('iconSoundOff').classList.toggle('hidden', state.soundEnabled);
+          if (state.soundEnabled) playTone('click');
+        });
+
+        const guideModal = document.getElementById('guideModal');
+        document.getElementById('btnGuide').addEventListener('click', () => {
+          guideModal.classList.remove('hidden');
+          guideModal.classList.add('flex');
+        });
+        document.getElementById('btnCloseGuide').addEventListener('click', closeAllModals);
+        guideModal.addEventListener('click', (e) => { if (e.target === guideModal) closeAllModals(); });
+
+        const logsModal = document.getElementById('logsModal');
+        document.getElementById('btnLogs').addEventListener('click', openLogsModal);
+        document.getElementById('btnBannerLogs').addEventListener('click', openLogsModal);
+        document.getElementById('btnCloseLogs').addEventListener('click', closeAllModals);
+        logsModal.addEventListener('click', (e) => { if (e.target === logsModal) closeAllModals(); });
+
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') closeAllModals();
+        });
+
+        const btnClear = document.getElementById('btnClearLogs');
+        const confirmWrap = document.getElementById('clearConfirmWrap');
+        btnClear.addEventListener('click', () => {
+          if (state.logs.length === 0 && state.completedIds.size === 0) {
+            showToast('目前沒有可清除的紀錄');
+            return;
+          }
+          btnClear.classList.add('hidden');
+          confirmWrap.classList.remove('hidden');
+          confirmWrap.classList.add('inline-flex');
+        });
+        document.getElementById('btnCancelClear').addEventListener('click', () => {
+          confirmWrap.classList.add('hidden');
+          confirmWrap.classList.remove('inline-flex');
+          btnClear.classList.remove('hidden');
+        });
+        document.getElementById('btnConfirmClear').addEventListener('click', () => {
+          state.logs = [];
+          state.completedIds.clear();
+          persistData();
+          renderLogBadge();
+          renderLogsModal();
+          if (state.mode === 'challenge') loadChallenge(state.challengeIdx, true);
+          showToast('已清除全部學習紀錄');
+        });
+
+        document.getElementById('btnCopyLogs').addEventListener('click', async () => {
+          if (state.logs.length === 0) {
+            showToast('目前沒有可複製的紀錄');
+            return;
+          }
+          const summary = buildLogPlainText();
+          try {
+            if (navigator.clipboard && window.isSecureContext) {
+              await navigator.clipboard.writeText(summary);
+              showToast('已複製全部紀錄文字！');
+              return;
+            }
+          } catch (_) {}
+
+          const ta = document.createElement('textarea');
+          ta.value = summary;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+            showToast('已複製全部紀錄文字！');
+          } catch (_) {
+            showToast('複製失敗，請改用「下載 TXT」或手動選取');
+          }
+          document.body.removeChild(ta);
+        });
+
+        document.getElementById('btnDownloadLogs').addEventListener('click', () => {
+          if (state.logs.length === 0) {
+            showToast('目前沒有可下載的紀錄');
+            return;
+          }
+          const blob = new Blob([buildLogPlainText()], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = '空間方位介系詞_學習紀錄.txt';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast('已下載學習紀錄（TXT）！');
+        });
+      }
+
+      function initApp() {
+        try {
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.getVoices();
+          }
+          wireEvents();
+          renderAll();
+        } catch (err) {
+          console.error('Initialization error:', err);
+          showToast('頁面初始化時發生錯誤，請重新整理試試。');
+        }
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initApp);
+      } else {
+        initApp();
+      }
+    })();
+  </script>
 </body>
 </html>
